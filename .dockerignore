@@ -1,0 +1,16 @@
+# Only pyproject.toml, uv.lock, src/ and data/reference/ go into the assistant image.
+# The offer store and every other data folder (company logs, models) are mounted or left out, never baked in.
+data/*
+!data/reference/
+artifacts/
+frontend/
+replay/
+scripts/
+tests/
+docs/
+.superpowers/
+.claude/
+.venv/
+**/__pycache__/
+**/*.pyc
+.git/

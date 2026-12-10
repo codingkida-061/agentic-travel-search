@@ -1,0 +1,118 @@
+diff --git a/app/api/v1/router.py b/app/api/v1/router.py
+index cf95213..dcefe1b 100644
+--- a/app/api/v1/router.py
++++ b/app/api/v1/router.py
+@@ -1,6 +1,7 @@
+ from fastapi import APIRouter, Depends
+ 
+ from app.api.v1.endpoints.agency_charge import router as agency_charge_router
++from app.api.v1.endpoints.assistant import router as assistant_router
+ from app.api.v1.endpoints.crm_organizations import router as crm_organizations_router
+ from app.api.v1.endpoints.auth import router as auth_router
+ from app.modules.customers.api.customers import group_router as customer_groups_router
+@@ -90,6 +91,7 @@ protected = APIRouter(
+ )
+ protected.include_router(payments_router, prefix="/payments", tags=["payments"])
+ protected.include_router(search.router, prefix="/flights", tags=["flights"])
++protected.include_router(assistant_router, prefix="/assistant", tags=["assistant"])
+ protected.include_router(suppliers.router, prefix="/flights", tags=["flights"])
+ protected.include_router(fare_rule.router, prefix="/flights", tags=["flights"])
+ protected.include_router(book.router, prefix="/flights", tags=["flights"])
+diff --git a/app/domains/flight/services/flight_search_service.py b/app/domains/flight/services/flight_search_service.py
+index a50b421..0821fc3 100644
+--- a/app/domains/flight/services/flight_search_service.py
++++ b/app/domains/flight/services/flight_search_service.py
+@@ -168,12 +168,20 @@ class FlightSearchService:
+         self,
+         request: FlightSearchRequest,
+         plan: Optional[SearchPlan] = None,
++        cache_only: bool = False,
+     ) -> Tuple[List[Dict[str, Any]], SearchCacheSummary]:
+         """The gathered fan-out, plus how much of it came out of the cache.
+ 
+         Split from :meth:`search` rather than changing its return type: the pre-warmer
+         wants offers and nothing else, and the endpoint wants to put the cache state in
+         a response header. Two callers, two needs, one implementation.
++
++        ``cache_only`` is the B2B Portal assistant's mode: each supplier answers from
++        its cache entry (fresh or stale) or not at all. No supplier is called, no
++        refresh is scheduled and no demand is recorded, so a chat question never turns
++        into supplier traffic. Everything after the gather -- supply gate, markup,
++        display contract -- is the same, so a cached offer costs the agent exactly
++        what the search page would show.
+         """
+         # mode="json" so dates serialize to ISO strings the client can reformat.
+         req_dict = request.model_dump(mode="json")
+@@ -193,8 +201,10 @@ class FlightSearchService:
+             organization_id=request.organization_id,
+         )
+         # Demand, recorded for the pre-warmer. After supplier resolution on purpose: a
+-        # search no supplier could serve is not demand the warmer should chase.
+-        await route_index.record(req_dict)
++        # search no supplier could serve is not demand the warmer should chase. A
++        # cache-only read is not demand either: the warmer would chase it with live calls.
++        if not cache_only:
++            await route_index.record(req_dict)
+         markups = plan.markups
+ 
+         # Started before the fan-out and awaited after it, so the rule fetch overlaps the
+@@ -203,7 +213,10 @@ class FlightSearchService:
+         gate_task = asyncio.create_task(open_gate(plan.account_id))
+ 
+         results = await asyncio.gather(
+-            *(self._search_one_guarded(name, req_dict) for name in suppliers),
++            *(
++                self._search_one_guarded(name, req_dict, cache_only=cache_only)
++                for name in suppliers
++            ),
+             return_exceptions=True,
+         )
+         gate = await gate_task
+@@ -462,6 +475,25 @@ class FlightSearchService:
+         )
+         return SearchPlan(suppliers=suppliers, markups=markups, account_id=account_id)
+ 
++    async def plan_for_organization(
++        self, organization_id: int, session: Optional[AsyncSession] = None
++    ) -> SearchPlan:
++        """The plan a regular all-supplier search for this organization would use.
++
++        For pricing fares that were not found by a search (the assistant's recorded
++        supplier responses and estimates): the same enabled suppliers, markups and
++        supply-rule audience a search resolves, with no route needed.
++        """
++        if session is None:
++            async with async_session_factory() as own:
++                return await self.plan_for_organization(organization_id, own)
++        suppliers = await organization_service.get_enabled_suppliers(
++            organization_id, session
++        )
++        markups = await self._resolve_markups(organization_id, suppliers, session)
++        account_id = await org_keys.account_id_of(session, organization_id)
++        return SearchPlan(suppliers=suppliers, markups=markups, account_id=account_id)
++
+     async def _resolve_suppliers(
+         self, request: FlightSearchRequest, session: Optional[AsyncSession]
+     ) -> List[str]:
+@@ -506,7 +538,7 @@ class FlightSearchService:
+         )
+ 
+     async def _search_one_guarded(
+-        self, supplier_name: str, req_dict: Dict[str, Any]
++        self, supplier_name: str, req_dict: Dict[str, Any], cache_only: bool = False
+     ) -> Tuple[List[Dict[str, Any]], SupplierCache]:
+         """``_search_one`` bounded by this supplier's own timeout, through the cache.
+ 
+@@ -527,6 +559,12 @@ class FlightSearchService:
+            already holds it.
+         """
+         cached = await self._cache.get(supplier_name, req_dict)
++        if cache_only:
++            # The assistant's read: what is there, labelled with its age, or nothing.
++            if cached is None:
++                return [], SupplierCache(False, None, False)
++            return cached.offers, SupplierCache(True, cached.age_seconds, cached.stale)
++
+         if cached is not None and not cached.stale:
+             return cached.offers, SupplierCache(True, cached.age_seconds, False)
+ 

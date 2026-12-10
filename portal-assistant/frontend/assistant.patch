@@ -1,0 +1,148 @@
+diff --git a/Dockerfile b/Dockerfile
+index ff12099..be15c1f 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -15,6 +15,10 @@
+ # Run:
+ #   docker run -p 8080:80 gt-b2b-portal-ui
+ #   # app served at http://localhost:8080/b2b-portal/
++#
++# Chat assistant (optional): build with --build-arg VITE_ASSISTANT_ENABLED=true and run with
++#   -e ASSISTANT_UPSTREAM=http://prv-assistant:8703
++# to serve it at /assistant-api/ on this origin. Without the variable nothing changes.
+ # ===========================================================================
+ 
+ # ---- Stage 1: build the Vite bundle ---------------------------------------
+@@ -41,6 +45,8 @@ ARG VITE_OMS_API_URL=""
+ ARG VITE_DAYS_SEARCH_BOOKING=""
+ ARG VITE_ENABLE_AUTOFILL=false
+ ARG VITE_TURNSTILE_SITE_KEY=""
++ARG VITE_ASSISTANT_ENABLED=false
++ARG VITE_ASSISTANT_API_URL="/assistant-api"
+ ENV VITE_API_URL=$VITE_API_URL \
+     VITE_USE_MOCKS=$VITE_USE_MOCKS \
+     VITE_SUPPLIER_DEBUG=$VITE_SUPPLIER_DEBUG \
+@@ -49,7 +55,9 @@ ENV VITE_API_URL=$VITE_API_URL \
+     VITE_OMS_API_URL=$VITE_OMS_API_URL \
+     VITE_DAYS_SEARCH_BOOKING=$VITE_DAYS_SEARCH_BOOKING \
+     VITE_ENABLE_AUTOFILL=$VITE_ENABLE_AUTOFILL \
+-    VITE_TURNSTILE_SITE_KEY=$VITE_TURNSTILE_SITE_KEY
++    VITE_TURNSTILE_SITE_KEY=$VITE_TURNSTILE_SITE_KEY \
++    VITE_ASSISTANT_ENABLED=$VITE_ASSISTANT_ENABLED \
++    VITE_ASSISTANT_API_URL=$VITE_ASSISTANT_API_URL
+ 
+ RUN pnpm run build
+ 
+@@ -57,6 +65,11 @@ RUN pnpm run build
+ FROM nginx:1.27-alpine
+ 
+ COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
++# Optional chat assistant proxy, switched on at run time by ASSISTANT_UPSTREAM (see the script).
++COPY docker/40-assistant-proxy.sh /docker-entrypoint.d/40-assistant-proxy.sh
++RUN sed -i 's/\r$//' /docker-entrypoint.d/40-assistant-proxy.sh \
++ && chmod +x /docker-entrypoint.d/40-assistant-proxy.sh \
++ && mkdir -p /etc/nginx/assistant.d
+ COPY --from=build /app/dist /usr/share/nginx/html/b2b-portal
+ 
+ EXPOSE 80
+diff --git a/docker/nginx.conf b/docker/nginx.conf
+index c63c9fc..3ba6343 100644
+--- a/docker/nginx.conf
++++ b/docker/nginx.conf
+@@ -25,6 +25,10 @@ server {
+         add_header Cache-Control "no-cache";
+     }
+ 
++    # The PRV assistant at /assistant-api/, only when ASSISTANT_UPSTREAM is set
++    # (written at start by docker/40-assistant-proxy.sh; an empty folder includes nothing).
++    include /etc/nginx/assistant.d/*.conf;
++
+     # SPA fallback — BrowserRouter (basename /b2b-portal) routes resolve to index.html.
+     location /b2b-portal/ {
+         try_files $uri $uri/ /b2b-portal/index.html;
+diff --git a/src/app/layouts/PortalLayout.tsx b/src/app/layouts/PortalLayout.tsx
+index ce14f18..ad040a2 100644
+--- a/src/app/layouts/PortalLayout.tsx
++++ b/src/app/layouts/PortalLayout.tsx
+@@ -1,5 +1,6 @@
+-import { useState } from "react";
++import { lazy, Suspense, useState } from "react";
+ import { Outlet, useNavigate } from "react-router-dom";
++import { ASSISTANT_ENABLED } from "@/shared/api/config";
+ import Header from "@/app/layouts/Header";
+ import BottomNav from "@/app/layouts/BottomNav";
+ import LogoutModal from "@/features/platform/profile/components/LogoutModal";
+@@ -9,6 +10,9 @@ import { useAuthStore } from "@/features/platform/auth/store/useAuthStore";
+ import { TourProvider } from "@/shared/components/tour";
+ import MobileEmulationBar from "@/features/platform/emulation/components/MobileEmulationBar";
+ 
++// The fare assistant: its own chunk, loaded only when the build enables it.
++const AssistantLauncher = lazy(() => import("@/features/assistant/components/AssistantLauncher"));
++
+ const PortalLayout = () => {
+   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
+ 
+@@ -37,6 +41,12 @@ const PortalLayout = () => {
+ 
+         <BottomNav />
+ 
++        {ASSISTANT_ENABLED && (
++          <Suspense fallback={null}>
++            <AssistantLauncher />
++          </Suspense>
++        )}
++
+         <LogoutModal
+           isOpen={isLogoutModalOpen}
+           onClose={() => setIsLogoutModalOpen(false)}
+diff --git a/src/shared/api/config.ts b/src/shared/api/config.ts
+index a820c67..b5d1de1 100644
+--- a/src/shared/api/config.ts
++++ b/src/shared/api/config.ts
+@@ -42,3 +42,12 @@ export const TURNSTILE_SITE_KEY = (import.meta.env.VITE_TURNSTILE_SITE_KEY ?? ""
+ 
+ // The OMS, read directly for the Fixed Departures listing until the portal backend fronts it.
+ export const OMS_API_BASE_URL: string | undefined = import.meta.env.VITE_OMS_API_URL;
++
++// The B2B Portal assistant (chat panel). Off unless the build sets VITE_ASSISTANT_ENABLED=true,
++// so the UI can ship before the assistant service is deployed.
++export const ASSISTANT_ENABLED =
++  (import.meta.env.VITE_ASSISTANT_ENABLED ?? "").toLowerCase() === "true";
++
++/** Where the assistant is served: the portal's reverse proxy forwards this path to the service. */
++export const ASSISTANT_API_URL: string =
++  import.meta.env.VITE_ASSISTANT_API_URL ?? "/assistant-api";
+diff --git a/src/vite-env.d.ts b/src/vite-env.d.ts
+index f342111..bc837da 100644
+--- a/src/vite-env.d.ts
++++ b/src/vite-env.d.ts
+@@ -19,6 +19,10 @@ interface ImportMetaEnv {
+   readonly VITE_ENABLE_UPI?: string;
+   /** Cloudflare Turnstile site key for the login captcha. Unset disables it. */
+   readonly VITE_TURNSTILE_SITE_KEY?: string;
++  /** `"true"` shows the assistant chat panel. */
++  readonly VITE_ASSISTANT_ENABLED?: string;
++  /** The assistant's base path or URL. Defaults to `/assistant-api` (the reverse proxy). */
++  readonly VITE_ASSISTANT_API_URL?: string;
+ }
+ 
+ interface ImportMeta {
+diff --git a/vite.config.ts b/vite.config.ts
+index 46f0963..a2b54aa 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -16,6 +16,14 @@ export default defineConfig(({ mode }) => {
+     };
+   }
+ 
++  // The assistant service in development (gt-agentic-travel-search, prv.api.server on 8703); in
++  // production the reverse proxy serves the same /assistant-api path.
++  proxy["/assistant-api"] = {
++    target: env.VITE_ASSISTANT_PROXY_TARGET || "http://localhost:8703",
++    changeOrigin: true,
++    rewrite: (path) => path.replace(/^\/assistant-api/, "/api"),
++  };
++
+   return {
+     base: "/b2b-portal/",
+     server: {

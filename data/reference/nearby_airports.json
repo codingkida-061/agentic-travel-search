@@ -1,0 +1,16 @@
+{
+    "DXB": ["SHJ", "DWC"],
+    "SHJ": ["DXB"],
+    "DWC": ["DXB"],
+    "DEL": ["HDO"],
+    "HDO": ["DEL"],
+    "LHR": ["LGW", "STN", "LTN", "LCY"],
+    "LGW": ["LHR"],
+    "BKK": ["DMK"],
+    "DMK": ["BKK"],
+    "KUL": ["SZB"],
+    "MXP": ["LIN", "BGY"],
+    "FCO": ["CIA"],
+    "YYZ": ["YTZ"],
+    "MEL": ["AVV"]
+}

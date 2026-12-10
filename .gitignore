@@ -4,3 +4,24 @@ __pycache__/
 .env
 data/*.db
 artifacts/
+# Phase 2a log outputs: derived from real logs, never committed
+data/interim/
+data/private/
+# Benchmark files: generated, and the real tracks are derived from company logs
+data/bench/
+# Downloaded models (bge-small, NLI): fetched again on first use
+data/models/
+# Earlier data builds kept for reproducing recorded results
+data/snapshots/
+
+# Local Claude Code settings
+.claude/
+
+# Kept on this machine only, not in the repo: thesis documents, tests, the demo UI,
+# the supplier-log replay tools and one-off analysis scripts
+docs/
+tests/
+frontend/
+replay/
+scripts/*
+!scripts/load_test_chat.py
