@@ -83,13 +83,19 @@ def parse_json(text: str) -> dict | None:
 
 class LlamaCppChat:
     def __init__(self, repo: str = QWEN_REPO, filename: str = QWEN_FILE, n_ctx: int = 8192, n_threads: int = 4,
-                 seed: int = 0, cache_dir: Path | None = None) -> None:
-        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-        from huggingface_hub import hf_hub_download
+                 seed: int = 0, cache_dir: Path | None = None, model_path: Path | None = None) -> None:
+        """`model_path` opens a local GGUF file (a fine-tuned model) instead of downloading `repo`/`filename`."""
         from llama_cpp import Llama
 
-        path = hf_hub_download(repo, filename, cache_dir=str(cache_dir or model_dir()))
-        self.name = f"{repo}/{filename}"
+        if model_path is not None:
+            path = str(model_path)
+            self.name = Path(model_path).name
+        else:
+            os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+            from huggingface_hub import hf_hub_download
+
+            path = hf_hub_download(repo, filename, cache_dir=str(cache_dir or model_dir()))
+            self.name = f"{repo}/{filename}"
         self.model = Llama(model_path=path, n_ctx=n_ctx, n_threads=n_threads, n_batch=512, seed=seed,
                            verbose=False)
         self.stats = ChatStats()

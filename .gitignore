@@ -9,6 +9,8 @@ data/interim/
 data/private/
 # Benchmark files: generated, and the real tracks are derived from company logs
 data/bench/
+# Planner fine-tuning data (Phase 6): routes and airlines from company logs, generated again on demand
+data/finetune/
 # Downloaded models (bge-small, NLI): fetched again on first use
 data/models/
 # Earlier data builds kept for reproducing recorded results
